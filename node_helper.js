@@ -9,7 +9,8 @@
 const NodeHelper = require("node_helper");
 const Log = require("logger");
 
-const API_BASE = "https://api.motogp.pulselive.com/motogp/v1/results";
+const API_BASE = "https://api.motogp.pulselive.com/motogp/v1/results"; // seasons, categories
+const API_BASE_V2 = "https://api.motogp.pulselive.com/motogp/v2/results"; // world standings (v1 standings were retired)
 const REQUEST_TIMEOUT = 15000;
 
 /** "MotoGP™" -> "motogp", "Moto 2" -> "moto2" */
@@ -21,7 +22,15 @@ async function fetchJson(url) {
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT)
 	});
 	if (!response.ok) {
-		throw new Error(`HTTP ${response.status} for ${url}`);
+		// The API explains deprecations / bad parameters in the body, so surface that message.
+		let detail = "";
+		try {
+			const body = await response.json();
+			detail = body.message || body.details || body.error || "";
+		} catch {
+			// body was not JSON
+		}
+		throw new Error(`HTTP ${response.status} for ${url}${detail ? ` (${detail})` : ""}`);
 	}
 	return response.json();
 }
@@ -34,6 +43,7 @@ function orderSeasons(seasons) {
 	});
 }
 
+/** v2 world-standings entry -> flat row used by the module. */
 function mapRow(entry) {
 	const rider = entry.rider ?? {};
 	return {
@@ -41,7 +51,7 @@ function mapRow(entry) {
 		number: rider.number ?? null,
 		name: rider.full_name ?? "",
 		country: rider.country?.iso ?? "",
-		team: entry.team?.name ?? "",
+		team: entry.team_name ?? entry.team?.name ?? "",
 		points: entry.points ?? 0
 	};
 }
@@ -64,9 +74,15 @@ async function getStandings(config) {
 			throw new Error(`Category "${config.category}" not found for ${season.year}. Available: ${available}`);
 		}
 
-		const url = `${API_BASE}/standings?seasonUuid=${encodeURIComponent(season.id)}&categoryUuid=${encodeURIComponent(category.id)}`;
-		const standings = await fetchJson(url);
-		const rows = (standings.classification ?? []).map(mapRow).sort((a, b) => a.position - b.position);
+		// v2 world-standings takes `seasonUuid`, `category` (note: not `categoryUuid`) and `type`.
+		const params = new URLSearchParams({
+			seasonUuid: season.id,
+			category: category.id,
+			type: "rider"
+		});
+		const standings = await fetchJson(`${API_BASE_V2}/world-standings?${params}`);
+		// `classification` can be null when a season has no standings yet
+		const rows = (standings?.classification?.rider ?? []).map(mapRow).sort((a, b) => a.position - b.position);
 
 		const result = { year: season.year, category: category.name, rows };
 		if (rows.length > 0) return result;
